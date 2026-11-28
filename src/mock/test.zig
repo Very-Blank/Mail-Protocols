@@ -107,7 +107,7 @@ pub const ServerSocket = struct {
 
 pub const SocketScript = union(enum) {
     on_write: union(enum) {
-        ok: usize, // The length we will accept
+        ok: struct { info: []const u8, length: usize },
         err: Mock.Error,
     },
     on_read: union(enum) {
@@ -140,6 +140,33 @@ pub const Socket = struct {
         self.writes.deinit(allocator);
     }
 
+    pub fn printDebugInfo(self: *Socket) void {
+        for (self.script.items, 0..) |script, i| {
+            switch (script) {
+                .on_write => |capture| switch (capture) {
+                    .ok => |data| {
+                        std.debug.print("|{d: <3} on write: {s}\n", .{ i, data.info });
+                    },
+                    .err => |err| {
+                        std.debug.print("|{d: <3} on write error: {any}\n", .{ i, err });
+                    },
+                },
+                .on_read => |capture| switch (capture) {
+                    .ok => |data| {
+                        std.debug.print("|{d: <3} on read: {q}\n", .{ i, data });
+                    },
+                    .err => |err| {
+                        std.debug.print("|{d: <3} on read error: {any}\n", .{ i, err });
+                    },
+                },
+            }
+
+            if (self.state == i) {
+                std.debug.print("     ^\n     Divergence happened here.\n", .{});
+            }
+        }
+    }
+
     pub fn read(socket: *Mock.Socket, mock: Mock, buf: []u8) Mock.Error!usize {
         _ = mock;
         const test_socket: *Socket = @ptrCast(@alignCast(socket.ptr));
@@ -157,7 +184,10 @@ pub const Socket = struct {
                 },
                 .err => |err| return err,
             },
-            .on_write => @panic("Expected a write, but read was called.\n"),
+            .on_write => {
+                test_socket.printDebugInfo();
+                @panic("Expected a write, but read was called.\n");
+            },
         }
     }
 
@@ -169,10 +199,13 @@ pub const Socket = struct {
         defer test_socket.state += 1;
 
         switch (test_socket.script.items[test_socket.state]) {
-            .on_read => @panic("Expected a read, but write was called.\n"),
+            .on_read => {
+                test_socket.printDebugInfo();
+                @panic("Expected a read, but write was called.\n");
+            },
             .on_write => |capture| switch (capture) {
-                .ok => |length| {
-                    const len = @min(buf.len, length);
+                .ok => |data| {
+                    const len = @min(buf.len, data.length);
                     test_socket.writes.appendSlice(test_mock.allocator, buf[0..len]) catch @panic("OOM");
                     return len;
                 },

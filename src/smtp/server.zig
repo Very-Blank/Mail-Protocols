@@ -1,7 +1,9 @@
 const std = @import("std");
 const Mock = @import("mock").Mock;
+const Test = @import("mock").Test;
 
 const ClientHandler = @import("client_handler.zig");
+const ReplyCodes = @import("reply_codes.zig").ReplyCodes;
 
 port: u16,
 address: u32,
@@ -43,8 +45,10 @@ pub fn run(self: *Self, mock: Mock) !void {
     }
 }
 
-test "Connect to smtp server and quit" {
-    const Test = @import("mock").Test;
+fn runSessionTest(
+    socket_script: []const Test.SocketScript,
+    comptime expected_reply_codes: []const ReplyCodes,
+) !void {
     const allocator: std.mem.Allocator = std.testing.allocator;
 
     var test_mock: Test = .init(allocator);
@@ -53,11 +57,7 @@ test "Connect to smtp server and quit" {
     var client_socket: Test.Socket = .empty;
     defer client_socket.deinit(allocator);
 
-    for (@as([]const Test.SocketScript, &.{
-        .{ .on_write = .{ .ok = 512 } },
-        .{ .on_read = .{ .ok = "QUIT\r\n" } },
-        .{ .on_write = .{ .ok = 512 } },
-    })) |action|
+    for (socket_script) |action|
         try client_socket.script.append(allocator, action);
 
     var server_socket: Test.ServerSocket = .empty;
@@ -84,10 +84,114 @@ test "Connect to smtp server and quit" {
     }
 
     var lines = std.mem.splitSequence(u8, client_socket.writes.items, "\r\n");
-    try std.testing.expectStringStartsWith(lines.next() orelse return error.TestUnexpectedResult, "220 ");
-    try std.testing.expectStringStartsWith(lines.next() orelse return error.TestUnexpectedResult, "221 ");
+    inline for (expected_reply_codes) |reply_code|
+        try std.testing.expectStringStartsWith(
+            lines.next() orelse return error.TestUnexpectedResult,
+            comptime std.fmt.comptimePrint("{d} ", .{@backingInt(reply_code)}),
+        );
     try std.testing.expectEqualStrings("", lines.rest());
 
     try std.testing.expect(client_socket.closed);
     try std.testing.expect(server_socket.closed);
+}
+
+test "Connect to smtp server and quit" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+        },
+        &.{ .service_ready, .service_closing },
+    );
+}
+
+test "SMTP server completes a basic mail transaction" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "RCPT TO:<recipient@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "Subject: Greetings\r\n\r\nHello, world!\r\n.\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .action_ok,
+            .action_ok,
+            .start_mail_input,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server accepts multiple recipients in one mail transaction" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "RCPT TO:<first@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "RCPT TO:<second@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "Subject: Group message\r\n\r\nHello, recipients!\r\n.\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .action_ok,
+            .action_ok,
+            .action_ok,
+            .start_mail_input,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server accepts dot-transparent message data" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "RCPT TO:<recipient@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "Subject: Leading dot\r\n\r\n..literal-leading-dot\r\n.\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = 512 } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .action_ok,
+            .action_ok,
+            .start_mail_input,
+            .action_ok,
+            .service_closing,
+        },
+    );
 }
