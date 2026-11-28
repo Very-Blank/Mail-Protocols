@@ -1,7 +1,7 @@
 const std = @import("std");
 const Mock = @import("mock").Mock;
 
-const Client = @import("client.zig");
+const ClientHandler = @import("client_handler.zig");
 
 port: u16,
 address: u32,
@@ -34,58 +34,60 @@ pub fn run(self: *Self, mock: Mock) !void {
         .count => |count| if (iterations < count) true else false,
         .none => true,
     }) : (iterations +%= 1) {
-        std.debug.print("Waiting for client to connect\n", .{});
-
-        var client: Client = .{
+        var client: ClientHandler = .{
             .socket = try self.socket.accept(mock),
         };
 
-        std.debug.print("Client connected\n", .{});
-
         try client.serve(mock);
         defer client.deinit(mock);
-
-        std.debug.print("Client disconnected\n", .{});
     }
 }
 
-test "TEST!" {
+test "Connect to smtp server and quit" {
     const Test = @import("mock").Test;
     const allocator: std.mem.Allocator = std.testing.allocator;
 
-    var buffer1: [256]u8 = @splat(0);
-    var buffer2: [256]u8 = @splat(0);
-    var buffer3: [256]u8 = @splat(0);
+    var test_mock: Test = .init(allocator);
+    defer test_mock.deinit();
 
-    var test_mock: Test = .{
-        .listening_sockets = &.{
-            .{
-                .sockets = &.{
-                    Test.Socket{
-                        .read_buffers = &.{"QUIT\r\n"},
-                        .write_buffers = &.{
-                            &buffer1,
-                            &buffer2,
-                            &buffer3,
-                        },
-                    },
-                },
-                .address = @bitCast([4]u8{ 127, 0, 0, 1 }),
-                .port = 6000,
-            },
+    var client_socket: Test.Socket = .empty;
+    defer client_socket.deinit(allocator);
+
+    for (@as([]const Test.SocketScript, &.{
+        .{ .on_write = .{ .ok = 512 } },
+        .{ .on_read = .{ .ok = "QUIT\r\n" } },
+        .{ .on_write = .{ .ok = 512 } },
+    })) |action|
+        try client_socket.script.append(allocator, action);
+
+    var server_socket: Test.ServerSocket = .empty;
+    defer server_socket.deinit(allocator);
+
+    try server_socket.script.append(allocator, .{ .accept = .{ .ok = &client_socket } });
+
+    test_mock.addServerSocket(
+        .{
+            .address = @bitCast([4]u8{ 127, 0, 0, 1 }),
+            .port = 6000,
         },
-        .connecting_sockets = &.{},
-        .allocator = allocator,
-    };
+        &server_socket,
+    );
 
     const mock = test_mock.interface();
 
-    var smtp_server: Self = try .init(mock, .{});
-    smtp_server.max_iterations = .{ .count = 1 };
-    defer smtp_server.deinit(mock);
+    {
+        var smtp_server: Self = try .init(mock, .{});
+        defer smtp_server.deinit(mock);
+        smtp_server.max_iterations = .{ .count = 1 };
 
-    try smtp_server.run(mock);
+        try smtp_server.run(mock);
+    }
 
-    std.debug.print("{s}", .{buffer1});
-    std.debug.print("{s}", .{buffer2});
+    var lines = std.mem.splitSequence(u8, client_socket.writes.items, "\r\n");
+    try std.testing.expectStringStartsWith(lines.next() orelse return error.TestUnexpectedResult, "220 ");
+    try std.testing.expectStringStartsWith(lines.next() orelse return error.TestUnexpectedResult, "221 ");
+    try std.testing.expectEqualStrings("", lines.rest());
+
+    try std.testing.expect(client_socket.closed);
+    try std.testing.expect(server_socket.closed);
 }

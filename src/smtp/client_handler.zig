@@ -5,6 +5,8 @@ const command = @import("command.zig");
 const Command = command.Command;
 const CommandType = command.CommandType;
 
+const ReplyCodes = @import("reply_codes.zig").ReplyCodes;
+
 // https://www.rfc-editor.org/info/rfc821/#page-42
 const max_command_len = 512;
 const max_reply_len = 512;
@@ -38,10 +40,8 @@ pub fn deinit(self: *Self, mock: Mock) void {
     self.socket.close(mock);
 }
 
-// Reply codes can be found here:
-// https://www.rfc-editor.org/info/rfc821/#page-35
 pub fn serve(self: *Self, mock: Mock) !void {
-    try self.reply(mock, "{d} {s} Service ready", .{ 220, domain });
+    try self.reply(mock, "{s} Service ready", .{ ReplyCodes.service_ready, domain });
 
     origin: switch (try self.readCommand(mock)) {
         .HELO => |client_domain| switch (try self.readCommand(mock)) {
@@ -120,32 +120,32 @@ pub fn serve(self: *Self, mock: Mock) !void {
                         std.debug.print("{s}", .{data});
                     },
                     else => {
-                        try self.reply(mock, "{d} Bad sequence of commands", .{503});
+                        try self.reply(mock, "Bad sequence of commands", .{ReplyCodes.bad_command_sequence});
 
                         continue :origin try self.readCommand(mock);
                     },
                 }
             },
             else => {
-                try self.reply(mock, "{d} Bad sequence of commands", .{503});
+                try self.reply(mock, "Bad sequence of commands", .{ReplyCodes.bad_command_sequence});
 
                 continue :origin try self.readCommand(mock);
             },
         },
         .QUIT => {
-            try self.reply(mock, "{d} {s} Service closing transmission channel", .{ 221, domain });
+            try self.reply(mock, "{s} Service closing transmission channel", .{ ReplyCodes.service_closing, domain });
         },
         else => {
-            try self.reply(mock, "{d} Bad sequence of commands", .{503});
+            try self.reply(mock, "Bad sequence of commands", .{ReplyCodes.bad_command_sequence});
 
             continue :origin try self.readCommand(mock);
         },
     }
 }
 
-/// Writes the message to the socket, appends <CRLF> to the end.
+/// Writes the message to the socket, adds fromatting for reply code and appends <CRLF> to the end.
 pub fn reply(self: *Self, mock: Mock, comptime format: []const u8, args: anytype) !void {
-    const slice = std.mem.print(&self.reply_line, format ++ .{ '\r', '\n' }, args) catch unreachable;
+    const slice = std.mem.print(&self.reply_line, "{d} " ++ format ++ .{ '\r', '\n' }, args) catch unreachable;
     const write = try self.socket.write(mock, slice);
     if (write != slice.len)
         return error.WriteShort;
