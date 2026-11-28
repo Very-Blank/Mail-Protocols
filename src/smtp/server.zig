@@ -80,8 +80,14 @@ fn runSessionTest(
         defer smtp_server.deinit(mock);
         smtp_server.max_iterations = .{ .count = 1 };
 
-        try smtp_server.run(mock);
+        smtp_server.run(mock) catch |err| {
+            try client_socket.verify();
+
+            return err;
+        };
     }
+
+    try client_socket.verify();
 
     var lines = std.mem.splitSequence(u8, client_socket.writes.items, "\r\n");
     inline for (expected_reply_codes) |reply_code|

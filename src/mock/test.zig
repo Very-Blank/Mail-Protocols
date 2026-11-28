@@ -121,12 +121,14 @@ pub const Socket = struct {
     state: usize,
     writes: std.ArrayList(u8),
     closed: bool,
+    divergence: ?usize,
 
     pub const empty: Socket = .{
         .script = .empty,
         .state = 0,
         .writes = .empty,
         .closed = false,
+        .divergence = null,
     };
 
     const vtable: Mock.Socket.VTable = .{
@@ -161,10 +163,25 @@ pub const Socket = struct {
                 },
             }
 
-            if (self.state == i) {
+            if ((self.divergence orelse i +% 1) == i) {
                 std.debug.print("     ^\n     Divergence happened here.\n", .{});
             }
         }
+    }
+
+    pub fn verify(self: *Socket) !void {
+        if (self.divergence == null)
+            return;
+
+        self.printDebugInfo();
+        return error.TestUnexpectedResult;
+    }
+
+    fn diverge(self: *Socket) Mock.Error {
+        if (self.divergence == null)
+            self.divergence = self.state;
+
+        return error.Unexpected;
     }
 
     pub fn read(socket: *Mock.Socket, mock: Mock, buf: []u8) Mock.Error!usize {
@@ -185,8 +202,7 @@ pub const Socket = struct {
                 .err => |err| return err,
             },
             .on_write => {
-                test_socket.printDebugInfo();
-                @panic("Expected a write, but read was called.\n");
+                return test_socket.diverge();
             },
         }
     }
@@ -196,20 +212,27 @@ pub const Socket = struct {
         const test_socket: *Socket = @ptrCast(@alignCast(socket.ptr));
         std.debug.assert(!test_socket.closed);
 
-        defer test_socket.state += 1;
+        if (test_socket.script.items.len == test_socket.state)
+            return test_socket.diverge();
 
         switch (test_socket.script.items[test_socket.state]) {
             .on_read => {
-                test_socket.printDebugInfo();
-                @panic("Expected a read, but write was called.\n");
+                return test_socket.diverge();
             },
-            .on_write => |capture| switch (capture) {
-                .ok => |data| {
-                    const len = @min(buf.len, data.length);
-                    test_socket.writes.appendSlice(test_mock.allocator, buf[0..len]) catch @panic("OOM");
-                    return len;
-                },
-                .err => |err| return err,
+            .on_write => |capture| {
+                defer test_socket.state += 1;
+
+                switch (capture) {
+                    .ok => |data| {
+                        const len = @min(buf.len, data.length);
+                        test_socket.writes.appendSlice(test_mock.allocator, buf[0..len]) catch @panic("OOM");
+
+                        return len;
+                    },
+                    .err => |err| {
+                        return err;
+                    },
+                }
             },
         }
     }
@@ -217,7 +240,9 @@ pub const Socket = struct {
     pub fn close(socket: *Mock.Socket, mock: Mock) void {
         _ = mock;
         const test_socket: *Socket = @ptrCast(@alignCast(socket.ptr));
-        std.debug.assert(!test_socket.closed and test_socket.script.items.len == test_socket.state);
+
+        if (test_socket.closed or test_socket.script.items.len != test_socket.state)
+            test_socket.diverge() catch return;
 
         test_socket.closed = true;
     }
