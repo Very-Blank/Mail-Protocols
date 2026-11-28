@@ -143,6 +143,8 @@ pub const Socket = struct {
     }
 
     pub fn printDebugInfo(self: *Socket) void {
+        std.debug.print("Divergence:\n", .{});
+
         for (self.script.items, 0..) |script, i| {
             switch (script) {
                 .on_write => |capture| switch (capture) {
@@ -164,7 +166,8 @@ pub const Socket = struct {
             }
 
             if ((self.divergence orelse i +% 1) == i) {
-                std.debug.print("     ^\n     Divergence happened here.\n", .{});
+                std.debug.print("     ^\n...\n\n", .{});
+                break;
             }
         }
     }
