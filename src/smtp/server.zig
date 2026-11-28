@@ -98,9 +98,9 @@ fn runSessionTest(
 test "Connect to smtp server and quit" {
     try runSessionTest(
         &.{
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
             .{ .on_read = .{ .ok = "QUIT\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "service is closing", .length = 512 } } },
         },
         &.{ .service_ready, .service_closing },
     );
@@ -109,19 +109,19 @@ test "Connect to smtp server and quit" {
 test "SMTP server completes a basic mail transaction" {
     try runSessionTest(
         &.{
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
             .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "greeting was accepted", .length = 512 } } },
             .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "sender was accepted", .length = 512 } } },
             .{ .on_read = .{ .ok = "RCPT TO:<recipient@example.com>\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "recipient was accepted", .length = 512 } } },
             .{ .on_read = .{ .ok = "DATA\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "ready for message data", .length = 512 } } },
             .{ .on_read = .{ .ok = "Subject: Greetings\r\n\r\nHello, world!\r\n.\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "message was accepted", .length = 512 } } },
             .{ .on_read = .{ .ok = "QUIT\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "service is closing", .length = 512 } } },
         },
         &.{
             .service_ready,
@@ -138,21 +138,21 @@ test "SMTP server completes a basic mail transaction" {
 test "SMTP server accepts multiple recipients in one mail transaction" {
     try runSessionTest(
         &.{
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
             .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "greeting was accepted", .length = 512 } } },
             .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "sender was accepted", .length = 512 } } },
             .{ .on_read = .{ .ok = "RCPT TO:<first@example.com>\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "first recipient was accepted", .length = 512 } } },
             .{ .on_read = .{ .ok = "RCPT TO:<second@example.com>\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "second recipient was accepted", .length = 512 } } },
             .{ .on_read = .{ .ok = "DATA\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "ready for message data", .length = 512 } } },
             .{ .on_read = .{ .ok = "Subject: Group message\r\n\r\nHello, recipients!\r\n.\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "message was accepted", .length = 512 } } },
             .{ .on_read = .{ .ok = "QUIT\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "service is closing", .length = 512 } } },
         },
         &.{
             .service_ready,
@@ -170,19 +170,19 @@ test "SMTP server accepts multiple recipients in one mail transaction" {
 test "SMTP server accepts dot-transparent message data" {
     try runSessionTest(
         &.{
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
             .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "greeting was accepted", .length = 512 } } },
             .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "sender was accepted", .length = 512 } } },
             .{ .on_read = .{ .ok = "RCPT TO:<recipient@example.com>\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "recipient was accepted", .length = 512 } } },
             .{ .on_read = .{ .ok = "DATA\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "ready for message data", .length = 512 } } },
             .{ .on_read = .{ .ok = "Subject: Leading dot\r\n\r\n..literal-leading-dot\r\n.\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "dot-transparent message was accepted", .length = 512 } } },
             .{ .on_read = .{ .ok = "QUIT\r\n" } },
-            .{ .on_write = .{ .ok = 512 } },
+            .{ .on_write = .{ .ok = .{ .info = "service is closing", .length = 512 } } },
         },
         &.{
             .service_ready,
