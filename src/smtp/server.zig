@@ -181,6 +181,253 @@ test "SMTP server accepts multiple recipients in one mail transaction" {
     );
 }
 
+test "SMTP server rejects the recipient above its buffer limit" {
+    const allocator = std.testing.allocator;
+    const recipient = "RCPT TO:<recipient@example.com>\r\n";
+
+    var socket_script: std.ArrayList(Test.SocketScript) = .empty;
+    defer socket_script.deinit(allocator);
+
+    var expected_reply_codes: std.ArrayList(ReplyCodes) = .empty;
+    defer expected_reply_codes.deinit(allocator);
+
+    try socket_script.append(allocator, .{
+        .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } },
+    });
+    try expected_reply_codes.append(allocator, .service_ready);
+
+    try socket_script.append(allocator, .{ .on_read = .{ .ok = "HELO example.com\r\n" } });
+    try socket_script.append(allocator, .{
+        .on_write = .{ .ok = .{ .info = "HELO was accepted", .length = 512 } },
+    });
+    try expected_reply_codes.append(allocator, .action_ok);
+
+    try socket_script.append(allocator, .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } });
+    try socket_script.append(allocator, .{
+        .on_write = .{ .ok = .{ .info = "sender was accepted", .length = 512 } },
+    });
+    try expected_reply_codes.append(allocator, .action_ok);
+
+    for (0..100) |_| {
+        try socket_script.append(allocator, .{ .on_read = .{ .ok = recipient } });
+        try socket_script.append(allocator, .{
+            .on_write = .{ .ok = .{ .info = "recipient was accepted", .length = 512 } },
+        });
+        try expected_reply_codes.append(allocator, .action_ok);
+    }
+
+    try socket_script.append(allocator, .{ .on_read = .{ .ok = recipient } });
+    try socket_script.append(allocator, .{
+        .on_write = .{ .ok = .{ .info = "recipient limit was reached", .length = 512 } },
+    });
+    try expected_reply_codes.append(allocator, .insufficient_system_storage);
+
+    try socket_script.append(allocator, .{ .on_read = .{ .ok = "DATA\r\n" } });
+    try socket_script.append(allocator, .{
+        .on_write = .{ .ok = .{ .info = "ready for message data", .length = 512 } },
+    });
+    try expected_reply_codes.append(allocator, .start_mail_input);
+
+    try socket_script.append(allocator, .{ .on_read = .{ .ok = "message for accepted recipients\r\n.\r\n" } });
+    try socket_script.append(allocator, .{
+        .on_write = .{ .ok = .{ .info = "message was accepted", .length = 512 } },
+    });
+    try expected_reply_codes.append(allocator, .action_ok);
+
+    try socket_script.append(allocator, .{ .on_read = .{ .ok = "QUIT\r\n" } });
+    try socket_script.append(allocator, .{
+        .on_write = .{ .ok = .{ .info = "service is closing", .length = 512 } },
+    });
+    try expected_reply_codes.append(allocator, .service_closing);
+
+    try runSessionTest(socket_script.items, expected_reply_codes.items);
+}
+
+test "SMTP server accepts a null reverse path" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "HELO was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "null reverse path was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<recipient@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "recipient was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "ready for message data", .length = 512 } } },
+            .{ .on_read = .{ .ok = "delivery notification\r\n.\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "message was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "service is closing", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .action_ok,
+            .action_ok,
+            .start_mail_input,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server accepts RSET before MAIL" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "HELO was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RSET\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "RSET was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "sender was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<recipient@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "recipient was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "ready for message data", .length = 512 } } },
+            .{ .on_read = .{ .ok = "message after RSET\r\n.\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "message was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "service is closing", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .action_ok,
+            .action_ok,
+            .action_ok,
+            .start_mail_input,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server rejects a command line longer than 512 characters" {
+    const allocator = std.testing.allocator;
+
+    var command_line: std.ArrayList(u8) = .empty;
+    defer command_line.deinit(allocator);
+
+    try command_line.appendSlice(allocator, "HELO ");
+    for (0..506) |_| {
+        try command_line.append(allocator, 'a');
+    }
+    try command_line.appendSlice(allocator, "\r\n");
+    try std.testing.expectEqual(@as(usize, 513), command_line.items.len);
+
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = command_line.items } },
+            .{ .on_write = .{ .ok = .{ .info = "line was rejected", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "service is closing", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .syntax_error_command_unrecognized,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server rejects a HELO domain containing a space" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example .com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "invalid HELO was rejected", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "valid HELO was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "service is closing", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .syntax_error_in_parameters,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server rejects a MAIL path with an invalid domain" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "HELO was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example .com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "invalid MAIL was rejected", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "valid MAIL was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "service is closing", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .syntax_error_in_parameters,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server rejects an RCPT path with an invalid domain" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "HELO was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "MAIL was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<recipient@example .com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "invalid RCPT was rejected", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<recipient@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "valid RCPT was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "ready for message data", .length = 512 } } },
+            .{ .on_read = .{ .ok = "message after invalid RCPT\r\n.\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "message was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "service is closing", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .action_ok,
+            .syntax_error_in_parameters,
+            .action_ok,
+            .start_mail_input,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server replies 500 to QUIT with an argument" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "HELO was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT now\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "malformed QUIT was rejected", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "service is closing", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .syntax_error_command_unrecognized,
+            .service_closing,
+        },
+    );
+}
+
 test "SMTP server accepts dot-transparent message data" {
     try runSessionTest(
         &.{
