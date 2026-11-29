@@ -11,6 +11,17 @@ pub const CommandType = enum {
     RCPT, // RCPT <SP> TO:<forward-path> <CRLF>
     DATA, // DATA <CRLF>
     QUIT, // QUIT <CRLF>
+    RSET, // RSET <CRLF>
+    HELP, // HELP <CRLF>
+
+    // NOT IMPLEMENTED
+    SEND,
+    SOML,
+    SAML,
+    VRFY,
+    EXPN,
+    NOOP,
+    TURN,
 
     const Self = @This();
 
@@ -25,14 +36,23 @@ pub const CommandType = enum {
     }
 };
 
-pub const Command = union(CommandType) {
+pub const ParseError = error{
+    InvalidCommand,
+    NoSeperator,
+    SyntaxError,
+    UnimplementedCommand,
+};
+
+pub const Command = union(enum) {
     HELO: Domain,
     MAIL: Path,
     RCPT: Path,
     DATA: void,
     QUIT: void,
+    HELP: ?error{InvalidCommand}!CommandType,
+    RSET: void,
 
-    pub fn parse(raw: []const u8) !Command {
+    pub fn parse(raw: []const u8) ParseError!Command {
         std.debug.assert((.{ '\r', '\n' }).len <= raw.len);
         std.debug.assert(std.mem.eql(u8, raw[raw.len - 2 ..], &.{ '\r', '\n' }));
 
@@ -51,7 +71,7 @@ pub const Command = union(CommandType) {
                 // "#" <number>
                 // NOTE: Used an array since it ensures there a exactly the characters we want.
                 if (buffer.len < (.{ 'H', 'E', 'L', 'O', ' ', '#', '0' }).len)
-                    return error.InvalidCommand;
+                    return error.SyntaxError;
 
                 // https://www.rfc-editor.org/info/rfc821/#section-4.1.2
                 // Must have at least on space!
@@ -66,12 +86,12 @@ pub const Command = union(CommandType) {
                         }
                     }
 
-                    return error.InvalidCommand;
+                    return error.SyntaxError;
                 };
 
                 if (buffer.len < start + (.{ '#', '1' }).len)
                     // No domain
-                    return error.InvalidCommand;
+                    return error.SyntaxError;
 
                 return .{
                     .HELO = try Domain.parse(buffer[start..]),
@@ -83,7 +103,7 @@ pub const Command = union(CommandType) {
                 // Shortest valid reverse-path is:
                 // "<" <c> "@" "#" <number> ">"
                 if (buffer.len < (.{ 'M', 'A', 'I', 'L', ' ', 'F', 'R', 'O', 'M', ':', '<', 'a', '@', '#', '0', '>' }).len)
-                    return error.InvalidCommand;
+                    return error.SyntaxError;
 
                 // https://www.rfc-editor.org/info/rfc821/#section-4.1.2
                 // Must have at least on space!
@@ -98,19 +118,19 @@ pub const Command = union(CommandType) {
                         }
                     }
 
-                    return error.InvalidCommand;
+                    return error.SyntaxError;
                 };
 
                 if (buffer.len < start + (.{ 'F', 'R', 'O', 'M', ':', '<', 'a', '@', '#', '0', '>' }).len)
                     // Missing rest of the command.
-                    return error.InvalidCommand;
+                    return error.SyntaxError;
 
                 if (!std.ascii.eqlIgnoreCase(
                     buffer[start .. start + (.{ 'F', 'R', 'O', 'M', ':', '<' }).len],
                     &.{ 'F', 'R', 'O', 'M', ':', '<' },
                 ) or
                     buffer[buffer.len - 1] != '>')
-                    return error.InvalidCommand;
+                    return error.SyntaxError;
 
                 return .{ .MAIL = try Path.parse(buffer[start + (.{ 'F', 'R', 'O', 'M', ':', '<' }).len .. buffer.len - 1]) };
             },
@@ -120,7 +140,7 @@ pub const Command = union(CommandType) {
                 // Shortest valid reverse-path is:
                 // "<" <c> "@" "#" <number> ">"
                 if (buffer.len < (.{ 'M', 'A', 'I', 'L', ' ', 'T', 'O', ':', '<', 'a', '@', '#', '0', '>' }).len)
-                    return error.InvalidCommand;
+                    return error.SyntaxError;
 
                 // https://www.rfc-editor.org/info/rfc821/#section-4.1.2
                 // Must have at least on space!
@@ -135,36 +155,50 @@ pub const Command = union(CommandType) {
                         }
                     }
 
-                    return error.InvalidCommand;
+                    return error.SyntaxError;
                 };
 
                 if (buffer.len < start + (.{ 'T', 'O', ':', '<', 'a', '@', '#', '0', '>' }).len)
                     // Missing rest of the command.
-                    return error.InvalidCommand;
+                    return error.SyntaxError;
 
                 if (!std.ascii.eqlIgnoreCase(
                     buffer[start .. start + (.{ 'T', 'O', ':', '<' }).len],
                     &.{ 'T', 'O', ':', '<' },
                 ) or
                     buffer[buffer.len - 1] != '>')
-                    return error.InvalidCommand;
+                    return error.SyntaxError;
 
                 return .{ .RCPT = try Path.parse(buffer[start + (.{ 'T', 'O', ':', '<' }).len .. buffer.len - 1]) };
             },
             // DATA <CRLF>
-            .DATA => {
-                if (buffer.len != (.{ 'D', 'A', 'T', 'A' }).len)
-                    return error.InvalidCommand;
+            .DATA, .QUIT, .RSET => |c| {
+                if (buffer.len != 4)
+                    return error.SyntaxError;
 
-                return .{ .DATA = {} };
+                return switch (c) {
+                    .DATA => .{ .DATA = {} },
+                    .QUIT => .{ .QUIT = {} },
+                    .RSET => .{ .RSET = {} },
+                    else => unreachable,
+                };
             },
-            // QUIT <CRLF>
-            .QUIT => {
-                if (buffer.len != (.{ 'Q', 'U', 'I', 'T' }).len)
-                    return error.InvalidCommand;
+            .HELP => {
+                if (buffer.len == 4)
+                    return .{ .HELP = null };
 
-                return .{ .QUIT = {} };
+                if (buffer.len != .{ 'H', 'E', 'L', 'P', ' ', 'C', 'O', 'M', 'M' }.len)
+                    return error.SyntaxError;
+
+                // Must have at least on space!
+                if (buffer[4] != ' ')
+                    return error.NoSeperator;
+
+                return .{
+                    .HELP = CommandType.parse(buffer[5..(.{ 'H', 'E', 'L', 'P', ' ', 'C', 'O', 'M', 'M' }.len)].*),
+                };
             },
+            else => return error.UnimplementedCommand,
         }
     }
 };
@@ -175,6 +209,8 @@ test "Valid commands" {
     try std.testing.expectEqual(CommandType.RCPT, try CommandType.parse("RCPT".*));
     try std.testing.expectEqual(CommandType.DATA, try CommandType.parse("DATA".*));
     try std.testing.expectEqual(CommandType.QUIT, try CommandType.parse("QUIT".*));
+    try std.testing.expectEqual(CommandType.RSET, try CommandType.parse("RSET".*));
+    try std.testing.expectEqual(CommandType.HELP, try CommandType.parse("HELP".*));
 }
 
 test "Invalid commands" {
@@ -209,19 +245,54 @@ test "Valid command parsing" {
 
     try std.testing.expectEqual(Command{ .DATA = {} }, try Command.parse("DATA\r\n"));
     try std.testing.expectEqual(Command{ .QUIT = {} }, try Command.parse("QUIT\r\n"));
+    try std.testing.expectEqual(Command{ .RSET = {} }, try Command.parse("RSET\r\n"));
+    try std.testing.expectEqual(Command{ .HELP = null }, try Command.parse("HELP\r\n"));
+}
+
+test "HELP command parsing" {
+    const data_help = try Command.parse("HELP DATA\r\n");
+    switch (data_help) {
+        .HELP => |topic| try std.testing.expectEqual(CommandType.DATA, try topic.?),
+        else => return error.TestUnexpectedResult,
+    }
+
+    const unavailable_help = try Command.parse("HELP VRFY\r\n");
+    switch (unavailable_help) {
+        .HELP => |topic| try std.testing.expectEqual(CommandType.VRFY, try topic.?),
+        else => return error.TestUnexpectedResult,
+    }
+
+    const unknown_help = try Command.parse("HELP WHAT\r\n");
+    switch (unknown_help) {
+        .HELP => |topic| try std.testing.expectError(error.InvalidCommand, topic.?),
+        else => return error.TestUnexpectedResult,
+    }
 }
 
 test "Invalid command parsing" {
     try std.testing.expectError(error.NoSeperator, Command.parse("MAILFROM:<sender@example.com>\r\n"));
     try std.testing.expectError(error.NoSeperator, Command.parse("RCPTTO:<recipient@example.com>\r\n"));
 
-    try std.testing.expectError(error.InvalidCommand, Command.parse("MAIL FROM:sender@example.com>\r\n"));
-    try std.testing.expectError(error.InvalidCommand, Command.parse("RCPT TO:recipient@example.com>\r\n"));
+    try std.testing.expectError(error.SyntaxError, Command.parse("MAIL FROM:sender@example.com>\r\n"));
+    try std.testing.expectError(error.SyntaxError, Command.parse("RCPT TO:recipient@example.com>\r\n"));
 
-    try std.testing.expectError(error.InvalidCommand, Command.parse("MAIL FROM:<sender@example.com\r\n"));
-    try std.testing.expectError(error.InvalidCommand, Command.parse("RCPT TO:<recipient@example.com\r\n"));
+    try std.testing.expectError(error.SyntaxError, Command.parse("MAIL FROM:<sender@example.com\r\n"));
+    try std.testing.expectError(error.SyntaxError, Command.parse("RCPT TO:<recipient@example.com\r\n"));
 
     // try Command.parse("RCPT TO:<recipient@example.com>\r\n"),
+}
+
+test "Unimplemented command parsing" {
+    inline for (.{
+        "SEND\r\n",
+        "SOML\r\n",
+        "SAML\r\n",
+        "VRFY\r\n",
+        "EXPN\r\n",
+        "NOOP\r\n",
+        "TURN\r\n",
+    }) |raw|
+        try std.testing.expectError(error.UnimplementedCommand, Command.parse(raw));
 }
 
 fn mutate(smith: *std.testing.Smith, list: *std.ArrayList(u8)) void {

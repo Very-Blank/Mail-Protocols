@@ -31,7 +31,7 @@ pub inline fn parse(buffer: []const u8) !Self {
     std.debug.assert(buffer.len != 0);
 
     if (max_len < buffer.len)
-        return error.InvalidCommand;
+        return error.SyntaxError;
 
     for (buffer, 0..) |c, i| {
         if (std.ascii.isAlphanumeric(c))
@@ -41,7 +41,7 @@ pub inline fn parse(buffer: []const u8) !Self {
             std.ascii.isAlphanumeric(buffer[i + 1]))
             continue;
 
-        return error.InvalidCommand;
+        return error.SyntaxError;
     }
 
     var domain: Self = .{

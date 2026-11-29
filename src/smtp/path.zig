@@ -47,11 +47,11 @@ pub fn parse(buffer: []const u8) !Self {
             }
         }
 
-        return error.NoPathMiddle;
+        return error.SyntaxError;
     };
 
     if (middle == 0 or buffer.len < middle + (.{ '#', '0' }).len)
-        return error.InvalidPath;
+        return error.SyntaxError;
 
     return .{
         .user = try User.parse(buffer[0..middle]),

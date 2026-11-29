@@ -170,6 +170,8 @@ pub const Socket = struct {
                 break;
             }
         }
+
+        std.debug.print("Socket read:\n{s}\n", .{self.writes.items});
     }
 
     pub fn verify(self: *Socket) !void {
@@ -191,6 +193,9 @@ pub const Socket = struct {
         _ = mock;
         const test_socket: *Socket = @ptrCast(@alignCast(socket.ptr));
         std.debug.assert(!test_socket.closed);
+
+        if (test_socket.script.items.len == test_socket.state)
+            return test_socket.diverge();
 
         defer test_socket.state += 1;
 

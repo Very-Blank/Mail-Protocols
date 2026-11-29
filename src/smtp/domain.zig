@@ -27,11 +27,12 @@ pub inline fn get(self: *const Self) []const u8 {
 }
 
 // FIXME: Check validity
+// FIXME: These errors are bad.
 pub inline fn parse(buffer: []const u8) !Self {
     std.debug.assert(buffer.len != 0);
 
     if (max_len < buffer.len)
-        return error.InvalidCommand;
+        return error.SyntaxError;
 
     var domain: Self = .{
         .len = @intCast(buffer.len),

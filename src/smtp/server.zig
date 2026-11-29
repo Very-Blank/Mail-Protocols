@@ -47,7 +47,7 @@ pub fn run(self: *Self, mock: Mock) !void {
 
 fn runSessionTest(
     socket_script: []const Test.SocketScript,
-    comptime expected_reply_codes: []const ReplyCodes,
+    expected_reply_codes: []const ReplyCodes,
 ) !void {
     const allocator: std.mem.Allocator = std.testing.allocator;
 
@@ -90,11 +90,19 @@ fn runSessionTest(
     try client_socket.verify();
 
     var lines = std.mem.splitSequence(u8, client_socket.writes.items, "\r\n");
-    inline for (expected_reply_codes) |reply_code|
+    for (expected_reply_codes) |reply_code| {
+        var expected_code: [4]u8 = undefined;
+        const expected_prefix = try std.fmt.bufPrint(
+            &expected_code,
+            "{d} ",
+            .{@backingInt(reply_code)},
+        );
+
         try std.testing.expectStringStartsWith(
             lines.next() orelse return error.TestUnexpectedResult,
-            comptime std.fmt.comptimePrint("{d} ", .{@backingInt(reply_code)}),
+            expected_prefix,
         );
+    }
     try std.testing.expectEqualStrings("", lines.rest());
 
     try std.testing.expect(client_socket.closed);
@@ -192,6 +200,469 @@ test "SMTP server accepts dot-transparent message data" {
         },
         &.{
             .service_ready,
+            .action_ok,
+            .action_ok,
+            .action_ok,
+            .start_mail_input,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server rejects DATA before a recipient is specified" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "greeting was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "sender was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "bad command sequence", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "service is closing", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .action_ok,
+            .bad_command_sequence,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server rejects RCPT before MAIL and remains usable" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "greeting was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<recipient@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "bad command sequence", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "sender was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "service is closing", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .bad_command_sequence,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server can complete consecutive mail transactions" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "greeting was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "sender was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<first@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "recipient was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "ready for message data", .length = 512 } } },
+            .{ .on_read = .{ .ok = "first\r\n.\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "message was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "sender was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<second@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "recipient was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "ready for message data", .length = 512 } } },
+            .{ .on_read = .{ .ok = "second\r\n.\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "message was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "service is closing", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .action_ok,
+            .action_ok,
+            .start_mail_input,
+            .action_ok,
+            .action_ok,
+            .action_ok,
+            .start_mail_input,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server rejects transaction commands before HELO and remains usable" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<recipient@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .bad_command_sequence,
+            .bad_command_sequence,
+            .bad_command_sequence,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server returns to the initial state after a successful later HELO" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO first.example\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<first@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO replacement.example\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<second@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "message after a second HELO\r\n.\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .action_ok,
+            .action_ok,
+            .action_ok,
+            .bad_command_sequence,
+            .action_ok,
+            .action_ok,
+            .start_mail_input,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server requires a recipient before DATA and retains the transaction" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<recipient@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "message after rejected DATA\r\n.\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .action_ok,
+            .bad_command_sequence,
+            .action_ok,
+            .start_mail_input,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server accepts QUIT with an open MAIL transaction" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server accepts QUIT after a recipient" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<recipient@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .action_ok,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server reports parameter errors and preserves the current state" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:sender@example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:recipient@example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<recipient@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "message after parameter errors\r\n.\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .syntax_error_in_parameters,
+            .action_ok,
+            .syntax_error_in_parameters,
+            .action_ok,
+            .start_mail_input,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server distinguishes unknown and unimplemented commands" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "WIZZ\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "VRFY postmaster\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .syntax_error_command_unrecognized,
+            .action_ok,
+            .command_not_implemented,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server supports HELP without changing the transaction state" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELP\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<recipient@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "message after HELP\r\n.\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .help_message,
+            .action_ok,
+            .action_ok,
+            .start_mail_input,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server RSET aborts the transaction and keeps the session open" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<discarded@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RSET\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<recipient@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "message after RSET\r\n.\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .action_ok,
+            .action_ok,
+            .action_ok,
+            .bad_command_sequence,
+            .action_ok,
+            .action_ok,
+            .start_mail_input,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server accepts case-insensitive commands and command arguments" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "hElO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "mAiL fRoM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "rCpT tO:<recipient@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "dAtA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "mixed-case transaction\r\n.\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+            .{ .on_read = .{ .ok = "qUiT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "server reply", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .action_ok,
+            .action_ok,
+            .start_mail_input,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server handles fragmented commands and a split DATA terminator" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO exa" } },
+            .{ .on_read = .{ .ok = "mple.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "greeting was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@" } },
+            .{ .on_read = .{ .ok = "example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "sender was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<recipient@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "recipient was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "ready for message data", .length = 512 } } },
+            .{ .on_read = .{ .ok = "Subject: fragmented\r\n\r\nbody\r\n." } },
+            .{ .on_read = .{ .ok = "\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "message was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "service is closing", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .action_ok,
+            .action_ok,
+            .start_mail_input,
+            .action_ok,
+            .service_closing,
+        },
+    );
+}
+
+test "SMTP server does not reuse a previous DATA terminator" {
+    try runSessionTest(
+        &.{
+            .{ .on_write = .{ .ok = .{ .info = "service is ready", .length = 512 } } },
+            .{ .on_read = .{ .ok = "HELO example.com\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "greeting was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "sender was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<first@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "recipient was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "ready for message data", .length = 512 } } },
+            .{ .on_read = .{ .ok = "first message\r\n.\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "first message was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "MAIL FROM:<sender@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "sender was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "RCPT TO:<second@example.com>\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "recipient was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "DATA\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "ready for message data", .length = 512 } } },
+            .{ .on_read = .{ .ok = "x" } },
+            .{ .on_read = .{ .ok = "\r\n.\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "second message was accepted", .length = 512 } } },
+            .{ .on_read = .{ .ok = "QUIT\r\n" } },
+            .{ .on_write = .{ .ok = .{ .info = "service is closing", .length = 512 } } },
+        },
+        &.{
+            .service_ready,
+            .action_ok,
+            .action_ok,
+            .action_ok,
+            .start_mail_input,
             .action_ok,
             .action_ok,
             .action_ok,
